@@ -397,39 +397,140 @@ export async function fetchBackgroundList(): Promise<string[]> {
   return Array.from(names);
 }
 
+function safeDecodeURIComponent(str: string): string {
+  try {
+    return decodeURIComponent(str);
+  } catch {
+    return str;
+  }
+}
+
+function safeDecodeURI(str: string): string {
+  try {
+    return decodeURI(str);
+  } catch {
+    return str;
+  }
+}
+
+/**
+ * 从 CSS background-image 值（如 url("backgrounds/foo%20bar.png")）提取纯路径并做归一化，用于精准比对
+ */
+function normalizeBgPath(raw: string): string {
+  if (!raw) return '';
+  let s = raw.trim();
+  if (!s || s === 'none') return '';
+  const urlMatch = s.match(/^url\(\s*(['"]?)(.*?)\1\s*\)$/i);
+  if (urlMatch) {
+    s = urlMatch[2].trim();
+  }
+  // 去掉同源前缀（如 http://127.0.0.1:8000/）
+  try {
+    const win = getMainWin();
+    const origin = win.location?.origin;
+    if (origin && s.startsWith(origin)) {
+      s = s.slice(origin.length);
+    }
+  } catch (_) {}
+  s = s.replace(/^\/+/, '');
+  return safeDecodeURIComponent(s);
+}
+
+/**
+ * 构造符合 SillyTavern backgrounds.js 规范的 CSS url("...") 字符串
+ * 同时兼容系统背景（纯文件名）、带 backgrounds/ 前缀路径、聊天自定义背景（user/images/...）及绝对 URL
+ */
+function buildBackgroundCssUrl(bgFile: string, bgMod?: any): { cssUrl: string; normalizedPath: string } {
+  let raw = bgFile.trim();
+  const urlMatch = raw.match(/^url\(\s*(['"]?)(.*?)\1\s*\)$/i);
+  if (urlMatch) {
+    raw = urlMatch[2].trim();
+  }
+
+  // 1. 绝对 URL / data / blob 直接保留
+  if (/^(https?:|data:|blob:)/i.test(raw)) {
+    return { cssUrl: `url("${raw}")`, normalizedPath: normalizeBgPath(raw) };
+  }
+
+  // 2. 聊天自定义背景（如 user/images/... 或 backgrounds.js 判定为 custom）
+  const isCustom =
+    (raw.includes('/') && !raw.startsWith('backgrounds/')) ||
+    Boolean(bgMod?.isCustomBackgroundUrl?.(raw));
+  if (isCustom) {
+    const encoded = encodeURI(safeDecodeURI(raw));
+    return { cssUrl: `url("${encoded}")`, normalizedPath: normalizeBgPath(encoded) };
+  }
+
+  // 3. 系统背景（统一去掉可能重复的 backgrounds/ 前缀，避免拼成 backgrounds/backgrounds/...）
+  const cleanName = raw.startsWith('backgrounds/') ? safeDecodeURIComponent(raw.slice('backgrounds/'.length)) : raw;
+  const relPath =
+    typeof bgMod?.getBackgroundPath === 'function'
+      ? bgMod.getBackgroundPath(cleanName)
+      : `backgrounds/${encodeURIComponent(cleanName)}`;
+  return { cssUrl: `url("${relPath}")`, normalizedPath: normalizeBgPath(relPath) };
+}
+
 export async function applyBackground(bgFile: string): Promise<void> {
-  if (!bgFile) return;
+  if (!bgFile || !bgFile.trim()) return;
   const doc = getMainDoc();
+  const win = getMainWin();
   const bg1 = doc.querySelector<HTMLElement>('#bg1');
+
+  const bgMod = await getBgModule().catch(() => null);
+  const { cssUrl: targetCssUrl, normalizedPath: targetNorm } = buildBackgroundCssUrl(bgFile, bgMod);
+
+  // 1. 精准比对当前视觉背景，若已是目标背景则直接跳过（避免重复触发点击或错误覆写）
   if (bg1) {
-    const cur = bg1.style.backgroundImage || '';
-    if (cur.includes(encodeURIComponent(bgFile)) || cur.includes(bgFile)) {
+    const curNorm = normalizeBgPath(bg1.style.backgroundImage || '');
+    if (curNorm && targetNorm && curNorm === targetNorm) {
       return;
     }
   }
 
+  // 2. 优先通过酒馆背景抽屉中已挂载且数据完整的原生卡片点击应用（可完整同步原生高亮与设置）
   try {
     const escaped = CSS.escape(bgFile);
     const card = doc.querySelector<HTMLElement>(
-      `#bg_menu_content .bg_example[bgfile="${escaped}"], #bg_custom_content .bg_example[bgfile="${escaped}"]`,
+      `#bg_menu_content .bg_example[bgfile="${escaped}"], #bg_custom_content .bg_example[bgfile="${escaped}"], #Backgrounds .bg_example[bgfile="${escaped}"]`,
     );
-    if (card) {
-      card.click();
-      return;
+    if (card && !card.closest('#background_template')) {
+      const $ = win.$ || win.jQuery;
+      const cardDataUrl = $ ? $(card).data('url') : undefined;
+      // 仅当 jQuery 不存在，或卡片确有有效 data('url') 时才模拟点击，防止原生 handler 将 #bg1 置空
+      if (!$ || (typeof cardDataUrl === 'string' && cardDataUrl.trim().length > 0)) {
+        card.click();
+        const afterStyle = bg1?.style.backgroundImage || '';
+        if (!bg1 || (afterStyle && afterStyle !== 'none')) {
+          return;
+        }
+      }
+    }
+  } catch (_) {}
+
+  // 3. 卡片未挂载（如在子文件夹/抽屉关闭/面板冻结）或模拟点击未生效时，直接写入 #bg1 并同步酒馆状态
+  if (bg1) {
+    bg1.style.backgroundImage = targetCssUrl;
+  }
+
+  try {
+    if (bgMod?.background_settings) {
+      bgMod.background_settings.name = bgFile;
+      bgMod.background_settings.url = targetCssUrl;
     }
   } catch (_) {}
 
   try {
-    const bgMod = await getBgModule();
-    if (bgMod && typeof bgMod.applyGlobalBackground === 'function') {
-      await bgMod.applyGlobalBackground(bgFile);
-      return;
+    const ctx = getSTContext();
+    if (ctx?.chatMetadata && ctx.chatMetadata.custom_background) {
+      ctx.chatMetadata.custom_background = targetCssUrl;
+      if (typeof ctx.saveMetadataDebounced === 'function') {
+        ctx.saveMetadataDebounced();
+      }
+    }
+    if (typeof ctx?.saveSettingsDebounced === 'function') {
+      ctx.saveSettingsDebounced();
     }
   } catch (_) {}
-
-  if (bg1) {
-    bg1.style.backgroundImage = `url("backgrounds/${encodeURIComponent(bgFile)}")`;
-  }
 }
 
 export interface CharacterBrief {
