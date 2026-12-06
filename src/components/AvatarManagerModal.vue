@@ -1,8 +1,14 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { appStore } from '../store/appStore';
-import { getCharacters, getCurrentCharacter, type CharacterBrief } from '../bridge/st-api';
-import { getMainWin, showToast } from '../bridge/host';
+import {
+  getCharacters,
+  getCurrentCharacter,
+  getPowerUser,
+  onSTEvent,
+  type CharacterBrief,
+} from '../bridge/st-api';
+import { getMainDoc, getMainWin, showToast } from '../bridge/host';
 import { triggerReplaceCharacterAvatar, triggerReplaceUserAvatar } from '../features/avatarStyle';
 import {
   deleteGalleryImageBlob,
@@ -14,16 +20,17 @@ import type { AvatarCropRule, AvatarGalleryItem } from '../types';
 
 const activeTab = ref<'gallery' | 'style'>('gallery');
 const targetType = ref<'char' | 'user'>('char');
-const userGalleryScope = ref<'global' | 'char'>('global');
 
 const characters = ref<CharacterBrief[]>([]);
-const selectedCharAvatar = ref<string>('');
+const currentChar = ref<CharacterBrief | null>(null);
 const selectedCropKey = ref<string>('__global__');
 
 const showUrlBar = ref(false);
 const urlInput = ref('');
 const isCheckingUrl = ref(false);
 const brokenItemIds = ref<Set<string>>(new Set());
+const origImgBroken = ref(false);
+const avatarBustVersion = ref(Date.now());
 const galleryFileInput = ref<HTMLInputElement | null>(null);
 
 // 图库批量删除状态
@@ -40,16 +47,52 @@ let dragStartY = 0;
 let dragStartBox = { x: 0, y: 0, w: 0, h: 0 };
 let dragContainerRect: DOMRect | null = null;
 
+const selectedCharAvatar = computed(() => currentChar.value?.avatar || '');
+
+function refreshOriginalPreview() {
+  origImgBroken.value = false;
+  avatarBustVersion.value = Date.now();
+}
+
 function syncActiveCharacter() {
   characters.value = getCharacters();
   const cur = getCurrentCharacter();
+  currentChar.value = cur;
   if (cur?.avatar) {
-    selectedCharAvatar.value = cur.avatar;
     selectedCropKey.value = cur.avatar;
-  } else if (!selectedCharAvatar.value && characters.value.length > 0) {
-    selectedCharAvatar.value = characters.value[0].avatar;
+  } else {
+    selectedCropKey.value = '__global__';
   }
+  refreshOriginalPreview();
 }
+
+let unsubChatChanged: (() => void) | null = null;
+let unsubPersonaChanged: (() => void) | null = null;
+const replaceTimers: Array<ReturnType<typeof setTimeout>> = [];
+
+function scheduleOriginalRefresh() {
+  replaceTimers.forEach((t) => clearTimeout(t));
+  replaceTimers.length = 0;
+  replaceTimers.push(
+    setTimeout(refreshOriginalPreview, 600),
+    setTimeout(refreshOriginalPreview, 1800),
+  );
+}
+
+onMounted(() => {
+  unsubChatChanged = onSTEvent('CHAT_CHANGED', () => {
+    syncActiveCharacter();
+  });
+  unsubPersonaChanged = onSTEvent('PERSONA_CHANGED', () => {
+    refreshOriginalPreview();
+  });
+});
+
+onBeforeUnmount(() => {
+  unsubChatChanged?.();
+  unsubPersonaChanged?.();
+  replaceTimers.forEach((t) => clearTimeout(t));
+});
 
 watch(
   () => appStore.showAvatarModal,
@@ -66,33 +109,27 @@ watch(
   { immediate: true },
 );
 
-watch([targetType, userGalleryScope, selectedCharAvatar], () => {
+watch([targetType, selectedCharAvatar], () => {
   isGalleryBatch.value = false;
   selectedGalleryIds.value = [];
+  origImgBroken.value = false;
 });
 
 const activeGalleryKey = computed(() => {
+  if (!selectedCharAvatar.value) return '';
   if (targetType.value === 'user') {
-    if (userGalleryScope.value === 'char') {
-      return selectedCharAvatar.value ? `__user_char__:${selectedCharAvatar.value}` : '';
-    }
-    return '__user__';
+    return `__user_char__:${selectedCharAvatar.value}`;
   }
   return selectedCharAvatar.value;
 });
 
 const galleryList = computed<AvatarGalleryItem[]>(() => {
   void appStore.galleryCacheVersion;
-  if (targetType.value === 'user') {
-    if (userGalleryScope.value === 'char') {
-      return selectedCharAvatar.value
-        ? appStore.settings.avatar.perCharUserGallery[selectedCharAvatar.value] || []
-        : [];
-    }
-    return appStore.settings.avatar.userGallery;
-  }
   const key = selectedCharAvatar.value;
   if (!key) return [];
+  if (targetType.value === 'user') {
+    return appStore.settings.avatar.perCharUserGallery[key] || [];
+  }
   return appStore.settings.avatar.perCharacterGallery[key] || [];
 });
 
@@ -102,9 +139,48 @@ const activeOverrideId = computed(() => {
   return appStore.settings.avatar.avatarOverrides[key] || '';
 });
 
-const nativeCharAvatarSrc = computed(() => {
+function appendCacheBust(url: string, bust: number): string {
+  if (!url) return '';
+  if (/^(data:|blob:)/i.test(url)) return url;
+  const base = url.replace(/([?&])t=\d+(&?)/, (_, p1, p2) => (p2 ? p1 : '')).replace(/[?&]$/, '');
+  return `${base}${base.includes('?') ? '&' : '?'}t=${bust}`;
+}
+
+function resolveNativeUserAvatarBaseUrl(): string {
+  const doc = getMainDoc();
+
+  // 1. 优先从酒馆 Persona 面板当前选中项读取
+  const selectedPersona = doc.querySelector<HTMLElement>('#user_avatar_block .avatar-container.selected');
+  const personaId = selectedPersona?.getAttribute('data-avatar-id');
+  if (personaId) {
+    return `/User Avatars/${encodeURIComponent(personaId)}`;
+  }
+
+  // 2. 其次读取聊天区用户头像 img 的原始 src
+  const chatUserImg = doc.querySelector<HTMLImageElement>('#chat .mes[is_user="true"] .avatar img');
+  const chatSrc = chatUserImg?.getAttribute('src') || '';
+  if (chatSrc && !chatSrc.startsWith('data:')) {
+    return chatSrc;
+  }
+
+  // 3. 兜底读取 power_user.default_persona
+  const pu = getPowerUser();
+  const defPersona = typeof pu?.default_persona === 'string' ? pu.default_persona : '';
+  if (defPersona) {
+    return `/User Avatars/${encodeURIComponent(defPersona)}`;
+  }
+
+  return '';
+}
+
+const nativeOriginalSrc = computed(() => {
+  const bust = avatarBustVersion.value;
+  if (targetType.value === 'user') {
+    const base = resolveNativeUserAvatarBaseUrl();
+    return base ? appendCacheBust(base, bust) : '';
+  }
   if (!selectedCharAvatar.value) return '';
-  return `/characters/${encodeURIComponent(selectedCharAvatar.value)}`;
+  return appendCacheBust(`/characters/${encodeURIComponent(selectedCharAvatar.value)}`, bust);
 });
 
 const currentCrop = computed<AvatarCropRule>(() => {
@@ -149,24 +225,18 @@ function getItemSrc(item: AvatarGalleryItem): string {
 }
 
 function appendToActiveGallery(item: AvatarGalleryItem) {
+  const ch = selectedCharAvatar.value;
+  if (!ch) return;
   if (targetType.value === 'user') {
-    if (userGalleryScope.value === 'char') {
-      const ch = selectedCharAvatar.value;
-      if (!ch) return;
-      if (!appStore.settings.avatar.perCharUserGallery[ch]) {
-        appStore.settings.avatar.perCharUserGallery[ch] = [];
-      }
-      appStore.settings.avatar.perCharUserGallery[ch].unshift(item);
-    } else {
-      appStore.settings.avatar.userGallery.unshift(item);
+    if (!appStore.settings.avatar.perCharUserGallery[ch]) {
+      appStore.settings.avatar.perCharUserGallery[ch] = [];
     }
+    appStore.settings.avatar.perCharUserGallery[ch].unshift(item);
   } else {
-    const key = selectedCharAvatar.value;
-    if (!key) return;
-    if (!appStore.settings.avatar.perCharacterGallery[key]) {
-      appStore.settings.avatar.perCharacterGallery[key] = [];
+    if (!appStore.settings.avatar.perCharacterGallery[ch]) {
+      appStore.settings.avatar.perCharacterGallery[ch] = [];
     }
-    appStore.settings.avatar.perCharacterGallery[key].unshift(item);
+    appStore.settings.avatar.perCharacterGallery[ch].unshift(item);
   }
 }
 
@@ -264,7 +334,7 @@ async function handleGalleryUpload(ev: Event) {
   if (files.length === 0) return;
 
   if (!activeGalleryKey.value) {
-    showToast('warning', '请先选择角色');
+    showToast('warning', '请先进入角色聊天');
     return;
   }
 
@@ -287,7 +357,7 @@ async function handleAddUrl() {
   const clean = urlInput.value.trim();
   if (!clean || isCheckingUrl.value) return;
   if (!activeGalleryKey.value) {
-    showToast('warning', '请先选择角色');
+    showToast('warning', '请先进入角色聊天');
     return;
   }
   isCheckingUrl.value = true;
@@ -310,27 +380,21 @@ async function handleAddUrl() {
 
 async function handleRemoveGalleryItem(item: AvatarGalleryItem) {
   const key = activeGalleryKey.value;
-  if (!key) return;
+  const ch = selectedCharAvatar.value;
+  if (!key || !ch) return;
 
   if (appStore.settings.avatar.avatarOverrides[key] === item.id) {
     delete appStore.settings.avatar.avatarOverrides[key];
   }
 
   if (targetType.value === 'user') {
-    if (userGalleryScope.value === 'char') {
-      const ch = selectedCharAvatar.value;
-      if (ch && appStore.settings.avatar.perCharUserGallery[ch]) {
-        appStore.settings.avatar.perCharUserGallery[ch] =
-          appStore.settings.avatar.perCharUserGallery[ch].filter((i) => i.id !== item.id);
-      }
-    } else {
-      appStore.settings.avatar.userGallery = appStore.settings.avatar.userGallery.filter(
-        (i) => i.id !== item.id,
-      );
+    if (appStore.settings.avatar.perCharUserGallery[ch]) {
+      appStore.settings.avatar.perCharUserGallery[ch] =
+        appStore.settings.avatar.perCharUserGallery[ch].filter((i) => i.id !== item.id);
     }
-  } else if (appStore.settings.avatar.perCharacterGallery[key]) {
-    appStore.settings.avatar.perCharacterGallery[key] =
-      appStore.settings.avatar.perCharacterGallery[key].filter((i) => i.id !== item.id);
+  } else if (appStore.settings.avatar.perCharacterGallery[ch]) {
+    appStore.settings.avatar.perCharacterGallery[ch] =
+      appStore.settings.avatar.perCharacterGallery[ch].filter((i) => i.id !== item.id);
   }
 
   if (item.source === 'idb') {
@@ -339,6 +403,16 @@ async function handleRemoveGalleryItem(item: AvatarGalleryItem) {
 }
 
 function handleReplaceNative() {
+  const doc = getMainDoc();
+  const win = getMainWin();
+  const inputId = targetType.value === 'user' ? 'avatar_upload_file' : 'add_avatar_button';
+  const inputEl = doc.getElementById(inputId);
+  if (inputEl) {
+    inputEl.addEventListener('change', scheduleOriginalRefresh, { once: true });
+  }
+  // 移动端/弹窗选完文件切回窗口时也触发一次防缓存刷新
+  win.addEventListener('focus', scheduleOriginalRefresh, { once: true });
+
   if (targetType.value === 'user') {
     triggerReplaceUserAvatar();
   } else {
@@ -467,19 +541,18 @@ async function saveCanvasCrop() {
     );
     if (!blob) throw new Error('生成裁剪图片失败');
 
-    const item = await saveGalleryImageBlob(blob, `crop_${Date.now()}.png`);
     const targetChar =
       selectedCropKey.value === '__global__' ? selectedCharAvatar.value : selectedCropKey.value;
-    if (targetChar) {
-      if (!appStore.settings.avatar.perCharacterGallery[targetChar]) {
-        appStore.settings.avatar.perCharacterGallery[targetChar] = [];
-      }
-      appStore.settings.avatar.perCharacterGallery[targetChar].unshift(item);
-      appStore.settings.avatar.avatarOverrides[targetChar] = item.id;
-    } else {
-      appStore.settings.avatar.userGallery.unshift(item);
-      appStore.settings.avatar.avatarOverrides['__user__'] = item.id;
+    if (!targetChar) {
+      showToast('warning', '请先进入角色聊天');
+      return;
     }
+    const item = await saveGalleryImageBlob(blob, `crop_${Date.now()}.png`);
+    if (!appStore.settings.avatar.perCharacterGallery[targetChar]) {
+      appStore.settings.avatar.perCharacterGallery[targetChar] = [];
+    }
+    appStore.settings.avatar.perCharacterGallery[targetChar].unshift(item);
+    appStore.settings.avatar.avatarOverrides[targetChar] = item.id;
     isFreeCropMode.value = false;
     showToast('success', '实体裁剪已存入图库并应用');
   } catch (err: any) {
@@ -551,26 +624,6 @@ function close() {
                   <span>用户</span>
                 </button>
               </div>
-
-              <!-- 用户图库：全局 vs 当前角色专属 -->
-              <div v-if="targetType === 'user'" class="tc-seg">
-                <button
-                  type="button"
-                  class="tc-seg-btn"
-                  :class="{ active: userGalleryScope === 'global' }"
-                  @click="userGalleryScope = 'global'"
-                >
-                  全局
-                </button>
-                <button
-                  type="button"
-                  class="tc-seg-btn"
-                  :class="{ active: userGalleryScope === 'char' }"
-                  @click="userGalleryScope = 'char'"
-                >
-                  当前角色
-                </button>
-              </div>
             </div>
 
             <div class="tc-row-inline">
@@ -617,14 +670,7 @@ function close() {
             </div>
           </div>
 
-          <select
-            v-if="targetType === 'char' || userGalleryScope === 'char'"
-            v-model="selectedCharAvatar"
-            class="tc-select"
-          >
-            <option value="">选择角色</option>
-            <option v-for="c in characters" :key="c.avatar" :value="c.avatar">{{ c.name }}</option>
-          </select>
+          <div v-if="!currentChar" class="tc-empty">请先进入角色聊天</div>
 
           <div v-if="showUrlBar" class="tc-form-row">
             <input
@@ -670,7 +716,7 @@ function close() {
           </div>
 
           <!-- 图库网格 -->
-          <div class="tc-gallery-grid">
+          <div v-if="currentChar" class="tc-gallery-grid">
             <div
               v-if="!isGalleryBatch"
               class="tc-gallery-card"
@@ -679,9 +725,10 @@ function close() {
               @click="selectGalleryItem('')"
             >
               <img
-                v-if="targetType === 'char' && nativeCharAvatarSrc"
-                :src="nativeCharAvatarSrc"
+                v-if="nativeOriginalSrc && !origImgBroken"
+                :src="nativeOriginalSrc"
                 alt="original"
+                @error="origImgBroken = true"
               />
               <div v-else class="tc-gallery-orig-placeholder">
                 <i class="fa-solid fa-rotate-left"></i>

@@ -21,12 +21,11 @@ export function applyAvatarStyles(): void {
   const cfg = appStore.settings.avatar;
   const rules: string[] = [];
 
-  // 1. 图库视觉覆盖（当前角色绑定的用户头像优先于全局用户头像）
+  // 1. 图库视觉覆盖（仅按当前角色生效）
   const activeChar = getCurrentCharacter();
-  const charBoundUserUrl = activeChar?.avatar
+  const userOverrideUrl = activeChar?.avatar
     ? resolveOverrideUrl(`__user_char__:${activeChar.avatar}`)
     : '';
-  const userOverrideUrl = charBoundUserUrl || resolveOverrideUrl('__user__');
   if (userOverrideUrl) {
     rules.push(`
       #chat .mes[is_user="true"] .avatar img,
