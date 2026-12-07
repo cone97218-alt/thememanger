@@ -183,9 +183,19 @@ export function startSyncEngine(): () => void {
 
   let selectObserver: MutationObserver | null = null;
   if (selectEl && typeof MutationObserver !== 'undefined') {
-    selectObserver = new MutationObserver(() => {
+    selectObserver = new MutationObserver((records) => {
       syncSelectOptionsToStore();
-      if (selectEl.value) markThemeSavedByNative(selectEl.value);
+      // 仅对酒馆原生新增的 <option>（无 data-tc-managed 标记）调用 markThemeSavedByNative，
+      // 防止本插件自身插入的免刷新/新推送主题被微任务误判为已在 power-user.js 闭包内
+      for (const rec of records) {
+        rec.addedNodes.forEach((node) => {
+          if (node.nodeType !== 1) return;
+          const el = node as HTMLOptionElement;
+          if (el.tagName === 'OPTION' && el.dataset?.tcManaged !== '1' && el.value) {
+            markThemeSavedByNative(el.value);
+          }
+        });
+      }
     });
     selectObserver.observe(selectEl, { childList: true });
   }

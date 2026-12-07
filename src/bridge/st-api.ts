@@ -20,7 +20,7 @@ export function captureInitialNativeThemes(): void {
   const select = doc.querySelector<HTMLSelectElement>('#themes');
   if (select && select.options.length > 0) {
     Array.from(select.options).forEach((opt) => {
-      if (opt.value) nativeClosureThemes.add(opt.value);
+      if (opt.value && opt.dataset?.tcManaged !== '1') nativeClosureThemes.add(opt.value);
     });
     _closureSnapshotTaken = true;
   }
@@ -161,6 +161,7 @@ export function upsertThemeInSTMemory(theme: ThemeObject): void {
       const opt = doc.createElement('option');
       opt.value = name;
       opt.textContent = name;
+      opt.dataset.tcManaged = '1';
       select.appendChild(opt);
     }
   }
@@ -317,6 +318,7 @@ export function applyTheme(themeName: string, themeObj?: ThemeObject): boolean {
     targetOpt = doc.createElement('option');
     targetOpt.value = themeName;
     targetOpt.textContent = themeName;
+    targetOpt.dataset.tcManaged = '1';
     select.appendChild(targetOpt);
   }
 
