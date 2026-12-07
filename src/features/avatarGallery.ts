@@ -102,10 +102,6 @@ export function resolveGalleryItemUrl(item: AvatarGalleryItem | undefined | null
 export function resolveOverrideUrl(targetKey: string): string {
   const overrideId = appStore.settings.avatar.avatarOverrides[targetKey];
   if (!overrideId) return '';
-  if (targetKey === '__user__') {
-    const found = appStore.settings.avatar.userGallery.find((i) => i.id === overrideId);
-    return resolveGalleryItemUrl(found);
-  }
   if (targetKey.startsWith('__user_char__:')) {
     const charKey = targetKey.slice('__user_char__:'.length);
     const list = appStore.settings.avatar.perCharUserGallery[charKey] || [];
@@ -115,4 +111,22 @@ export function resolveOverrideUrl(targetKey: string): string {
   const list = appStore.settings.avatar.perCharacterGallery[targetKey] || [];
   const found = list.find((i) => i.id === overrideId);
   return resolveGalleryItemUrl(found);
+}
+
+/**
+ * 热重载卸载时释放全部内存 ObjectURL，防止内存泄漏
+ */
+export function disposeAvatarGalleryCache(): void {
+  blobUrlCache.forEach((url) => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch (_) {}
+  });
+  blobUrlCache.clear();
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch (_) {}
+    dbInstance = null;
+  }
 }

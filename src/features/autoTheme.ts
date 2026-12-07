@@ -10,8 +10,8 @@ export function detectCurrentDayNightState(): DayNightState {
     const curMin = now.getHours() * 60 + now.getMinutes();
     const [dh, dm] = (cfg.dayStart || '07:00').split(':').map(Number);
     const [nh, nm] = (cfg.nightStart || '19:00').split(':').map(Number);
-    const dayMin = (dh || 7) * 60 + (dm || 0);
-    const nightMin = (nh || 19) * 60 + (nm || 0);
+    const dayMin = (Number.isFinite(dh) ? dh : 7) * 60 + (Number.isFinite(dm) ? dm : 0);
+    const nightMin = (Number.isFinite(nh) ? nh : 19) * 60 + (Number.isFinite(nm) ? nm : 0);
     if (dayMin < nightMin) {
       return curMin >= dayMin && curMin < nightMin ? 'day' : 'night';
     }

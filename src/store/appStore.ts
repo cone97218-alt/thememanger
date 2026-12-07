@@ -15,6 +15,20 @@ import {
 } from '../bridge/st-api';
 import { notifyTagsChanged, notifyThemeChanged, notifyThemesUpdated } from '../bridge/public-api';
 import { showToast } from '../bridge/host';
+import {
+  createTagInList,
+  deleteTagFromList,
+  flattenTagTree,
+  getChildTagsFromList,
+  getDescendantTagIdsFromList,
+  getRootTagsFromList,
+  getTagAncestryFromList,
+  getTagThemeSetFromList,
+  reorderTagsInList,
+  type FlattenedTagNode,
+} from './tagTree';
+
+export type { FlattenedTagNode };
 
 export function createDefaultSettings(): CompanionSettings {
   return {
@@ -120,7 +134,7 @@ export function persistSettingsDebounced(): void {
   if (_saveTimer) clearTimeout(_saveTimer);
   _saveTimer = setTimeout(() => {
     saveExtensionSettings(appStore.settings);
-  }, 250);
+  }, 450);
 }
 
 export function initStore(): void {
@@ -345,126 +359,39 @@ export function isFavorite(themeName: string): boolean {
 }
 
 // ==========================================================
-// N 级层级标签系统
+// N 级层级标签系统（核心算法抽离于 tagTree.ts）
 // ==========================================================
 
-function findTagByNameAndParent(name: string, parentId: string | null): TagItem | undefined {
-  return appStore.settings.tags.find(
-    (t) => t.name === name && (t.parentId || null) === (parentId || null),
-  );
-}
-
-/**
- * 创建标签。支持指定 parentId，也支持传入 "父级/子级/孙级" 自动构建 N 级链条
- */
 export function createTag(rawName: string, parentId: string | null = null): TagItem | null {
-  const segments = rawName
-    .split('/')
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (segments.length === 0) return null;
-
-  let currentParentId: string | null = parentId || null;
-  let lastTag: TagItem | null = null;
-
-  for (const seg of segments) {
-    const exist = findTagByNameAndParent(seg, currentParentId);
-    if (exist) {
-      lastTag = exist;
-      currentParentId = exist.id;
-    } else {
-      const tag: TagItem = {
-        id: `tag_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        name: seg,
-        parentId: currentParentId,
-        themes: [],
-      };
-      appStore.settings.tags.push(tag);
-      lastTag = tag;
-      currentParentId = tag.id;
-    }
-  }
-
-  return lastTag;
+  return createTagInList(appStore.settings.tags, rawName, parentId);
 }
 
-/**
- * 删除标签（其直接子标签自动提升至上一级，避免误删子树）
- */
 export function deleteTag(tagId: string): void {
-  const target = appStore.settings.tags.find((t) => t.id === tagId);
-  const fallbackParent = target?.parentId ?? null;
-  appStore.settings.tags.forEach((t) => {
-    if (t.parentId === tagId) {
-      t.parentId = fallbackParent;
-    }
-  });
-  appStore.settings.tags = appStore.settings.tags.filter((t) => t.id !== tagId);
+  appStore.settings.tags = deleteTagFromList(appStore.settings.tags, tagId);
 }
 
-/**
- * 同层级标签拖拽排序：将 sourceId 移动到 targetId 所在位置
- */
 export function reorderTags(sourceId: string, targetId: string): void {
-  if (!sourceId || !targetId || sourceId === targetId) return;
-  const list = appStore.settings.tags;
-  const fromIdx = list.findIndex((t) => t.id === sourceId);
-  const toIdx = list.findIndex((t) => t.id === targetId);
-  if (fromIdx < 0 || toIdx < 0) return;
-  if ((list[fromIdx].parentId || null) !== (list[toIdx].parentId || null)) return;
-  const [moved] = list.splice(fromIdx, 1);
-  list.splice(toIdx, 0, moved);
+  reorderTagsInList(appStore.settings.tags, sourceId, targetId);
 }
 
 export function getRootTags(): TagItem[] {
-  const idSet = new Set(appStore.settings.tags.map((t) => t.id));
-  return appStore.settings.tags.filter((t) => !t.parentId || !idSet.has(t.parentId));
+  return getRootTagsFromList(appStore.settings.tags);
 }
 
 export function getChildTags(parentId: string): TagItem[] {
-  return appStore.settings.tags.filter((t) => t.parentId === parentId);
+  return getChildTagsFromList(appStore.settings.tags, parentId);
 }
 
 export function getDescendantTagIds(tagId: string): string[] {
-  const result: string[] = [];
-  const visited = new Set<string>();
-  const stack = [tagId];
-  while (stack.length > 0) {
-    const curr = stack.pop()!;
-    if (visited.has(curr)) continue;
-    visited.add(curr);
-    result.push(curr);
-    for (const t of appStore.settings.tags) {
-      if (t.parentId === curr && !visited.has(t.id)) {
-        stack.push(t.id);
-      }
-    }
-  }
-  return result;
+  return getDescendantTagIdsFromList(appStore.settings.tags, tagId);
 }
 
 export function getTagAncestry(tagId: string): TagItem[] {
-  const byId = new Map(appStore.settings.tags.map((t) => [t.id, t]));
-  const chain: TagItem[] = [];
-  const visited = new Set<string>();
-  let curr = byId.get(tagId);
-  while (curr && !visited.has(curr.id)) {
-    visited.add(curr.id);
-    chain.unshift(curr);
-    curr = curr.parentId ? byId.get(curr.parentId) : undefined;
-  }
-  return chain;
+  return getTagAncestryFromList(appStore.settings.tags, tagId);
 }
 
 export function getTagThemeSet(tagId: string): Set<string> {
-  const descIds = new Set(getDescendantTagIds(tagId));
-  const set = new Set<string>();
-  appStore.settings.tags.forEach((t) => {
-    if (descIds.has(t.id)) {
-      t.themes.forEach((n) => set.add(n));
-    }
-  });
-  return set;
+  return getTagThemeSetFromList(appStore.settings.tags, tagId);
 }
 
 export function getTagThemeCount(tagId: string): number {
@@ -476,33 +403,8 @@ export function getTagThemeCount(tagId: string): number {
   return count;
 }
 
-export interface FlattenedTagNode {
-  tag: TagItem;
-  depth: number;
-  hasChildren: boolean;
-}
-
-/**
- * 将标签树按深度优先展平，便于设置页和打标签面板缩进渲染
- */
 export function getFlattenedTagTree(): FlattenedTagNode[] {
-  const result: FlattenedTagNode[] = [];
-  const visited = new Set<string>();
-
-  const walk = (nodes: TagItem[], depth: number) => {
-    for (const node of nodes) {
-      if (visited.has(node.id)) continue;
-      visited.add(node.id);
-      const children = getChildTags(node.id);
-      result.push({ tag: node, depth, hasChildren: children.length > 0 });
-      if (children.length > 0) {
-        walk(children, depth + 1);
-      }
-    }
-  };
-
-  walk(getRootTags(), 0);
-  return result;
+  return flattenTagTree(appStore.settings.tags);
 }
 
 export function assignThemeToTagByName(themeName: string, tagPath: string): void {

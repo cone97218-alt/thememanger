@@ -20,7 +20,7 @@ import { startCharacterBindingWatcher } from './features/charBinding';
 import { startAvatarFeature } from './features/avatarStyle';
 import { startBgBindingFeature } from './features/bgBinding';
 import { startScriptBindingWatcher } from './features/scriptBinding';
-import { initAvatarGalleryDB } from './features/avatarGallery';
+import { disposeAvatarGalleryCache, initAvatarGalleryDB } from './features/avatarGallery';
 
 const PANEL_CONTAINER_ID = 'st-theme-companion-root';
 const MODALS_CONTAINER_ID = 'st-theme-companion-modals';
@@ -144,6 +144,7 @@ async function bootstrap() {
     startBgBindingFeature(),
     startScriptBindingWatcher(),
     startAvatarFeature(),
+    disposeAvatarGalleryCache,
   ];
 
   // 启动后若内存里没有主题列表，静默拉取一次磁盘列表

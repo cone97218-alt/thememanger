@@ -51,9 +51,25 @@ export interface PublicApiDeps {
   syncThemesWithDisk: (options?: { silent?: boolean }) => Promise<{ added: string[]; removed: string[] }>;
 }
 
-const tagListeners = new Set<TagListener>();
-const themeChangedListeners = new Set<ThemeChangedListener>();
-const themesUpdatedListeners = new Set<ThemesUpdatedListener>();
+const LISTENERS_HUB_KEY = Symbol.for('st-theme-companion-public-api-listeners');
+
+interface PublicApiListenersHub {
+  tags: Set<TagListener>;
+  themeChanged: Set<ThemeChangedListener>;
+  themesUpdated: Set<ThemesUpdatedListener>;
+}
+
+function getListenersHub(): PublicApiListenersHub {
+  const win = getMainWin() as unknown as Record<symbol, PublicApiListenersHub | undefined>;
+  if (!win[LISTENERS_HUB_KEY]) {
+    win[LISTENERS_HUB_KEY] = {
+      tags: new Set<TagListener>(),
+      themeChanged: new Set<ThemeChangedListener>(),
+      themesUpdated: new Set<ThemesUpdatedListener>(),
+    };
+  }
+  return win[LISTENERS_HUB_KEY]!;
+}
 
 function cloneTags(tags: TagItem[]): TagItem[] {
   return tags.map((t) => ({
@@ -293,32 +309,35 @@ export function installPublicApi(deps: PublicApiDeps): void {
     },
 
     // ==========================================================
-    // 事件订阅
+    // 事件订阅（挂载在主窗口 Symbol 上，热重载不丢失外部订阅者）
     // ==========================================================
     onThemeChanged(callback: ThemeChangedListener): () => void {
+      const hub = getListenersHub();
       if (typeof callback === 'function') {
-        themeChangedListeners.add(callback);
+        hub.themeChanged.add(callback);
       }
       return () => {
-        themeChangedListeners.delete(callback);
+        hub.themeChanged.delete(callback);
       };
     },
 
     onThemesUpdated(callback: ThemesUpdatedListener): () => void {
+      const hub = getListenersHub();
       if (typeof callback === 'function') {
-        themesUpdatedListeners.add(callback);
+        hub.themesUpdated.add(callback);
       }
       return () => {
-        themesUpdatedListeners.delete(callback);
+        hub.themesUpdated.delete(callback);
       };
     },
 
     onTagsChanged(callback: TagListener): () => void {
+      const hub = getListenersHub();
       if (typeof callback === 'function') {
-        tagListeners.add(callback);
+        hub.tags.add(callback);
       }
       return () => {
-        tagListeners.delete(callback);
+        hub.tags.delete(callback);
       };
     },
   };
@@ -345,7 +364,7 @@ export function installPublicApi(deps: PublicApiDeps): void {
  */
 export function notifyThemeChanged(themeName: string, prevThemeName = ''): void {
   if (!themeName || themeName === prevThemeName) return;
-  themeChangedListeners.forEach((cb) => {
+  getListenersHub().themeChanged.forEach((cb) => {
     try {
       cb(themeName, prevThemeName);
     } catch (err) {
@@ -370,7 +389,7 @@ export function notifyThemeChanged(themeName: string, prevThemeName = ''): void 
  */
 export function notifyThemesUpdated(themeNames: string[]): void {
   const snapshot = [...themeNames];
-  themesUpdatedListeners.forEach((cb) => {
+  getListenersHub().themesUpdated.forEach((cb) => {
     try {
       cb(snapshot);
     } catch (err) {
@@ -395,7 +414,7 @@ export function notifyThemesUpdated(themeNames: string[]): void {
  */
 export function notifyTagsChanged(tags: TagItem[]): void {
   const snapshot = cloneTags(tags);
-  tagListeners.forEach((cb) => {
+  getListenersHub().tags.forEach((cb) => {
     try {
       cb(snapshot);
     } catch (err) {

@@ -4,17 +4,12 @@ import {
   appStore,
   createTag,
   deleteTheme,
-  getChildTags,
   getFlattenedTagTree,
-  getRootTags,
-  getTagAncestry,
   getTagsForTheme,
-  getTagThemeCount,
   getTagThemeSet,
   ingestTheme,
   isFavorite,
   renameTheme,
-  reorderTags,
   selectTheme,
   setThemeBackgroundBinding,
   syncThemesWithDisk,
@@ -23,8 +18,10 @@ import {
 } from '../store/appStore';
 import { saveThemeToDisk } from '../bridge/st-api';
 import { showToast } from '../bridge/host';
+import { openConfirmDialog, openPromptDialog } from '../store/dialogStore';
 import { quickToggleDayNight } from '../features/autoTheme';
 import { startBackgroundBinding } from '../features/bgBinding';
+import ThemeTagBar from './ThemeTagBar.vue';
 import type { ThemeObject } from '../types';
 
 const searchQuery = ref('');
@@ -45,25 +42,8 @@ const batchTagAction = ref<'add' | 'remove' | null>(null);
 const batchNewTagInput = ref('');
 const isBatchBusy = ref(false);
 
-// 标签拖拽排序状态
-const draggingTagId = ref<string | null>(null);
-const dragOverTagId = ref<string | null>(null);
-
-const rootTags = computed(() => getRootTags());
 const flattenedTags = computed(() => getFlattenedTagTree());
 const selectedSet = computed(() => new Set(selectedNames.value));
-
-const activeAncestry = computed(() => {
-  if (!activeTagId.value || activeTagId.value === '__untagged__') return [];
-  return getTagAncestry(activeTagId.value);
-});
-
-const activeRootId = computed(() => activeAncestry.value[0]?.id || '');
-
-const currentSubtags = computed(() => {
-  if (!activeTagId.value || activeTagId.value === '__untagged__') return [];
-  return getChildTags(activeTagId.value);
-});
 
 const filteredThemes = computed(() => {
   const q = searchQuery.value.trim().toLowerCase();
@@ -154,37 +134,6 @@ function handleRandomTheme() {
   const others = pool.length > 1 ? pool.filter((t) => t.name !== appStore.activeTheme) : pool;
   const picked = others[Math.floor(Math.random() * others.length)];
   if (picked) selectTheme(picked.name);
-}
-
-// ==========================================================
-// 标签拖拽排序
-// ==========================================================
-
-function onTagDragStart(tagId: string, ev: DragEvent) {
-  draggingTagId.value = tagId;
-  if (ev.dataTransfer) {
-    ev.dataTransfer.effectAllowed = 'move';
-    ev.dataTransfer.setData('text/plain', tagId);
-  }
-}
-
-function onTagDragOver(tagId: string) {
-  if (draggingTagId.value && draggingTagId.value !== tagId) {
-    dragOverTagId.value = tagId;
-  }
-}
-
-function onTagDrop(targetTagId: string) {
-  if (draggingTagId.value && draggingTagId.value !== targetTagId) {
-    reorderTags(draggingTagId.value, targetTagId);
-  }
-  draggingTagId.value = null;
-  dragOverTagId.value = null;
-}
-
-function onTagDragEnd() {
-  draggingTagId.value = null;
-  dragOverTagId.value = null;
 }
 
 // ==========================================================
@@ -291,7 +240,13 @@ async function handleBatchDelete() {
     showToast('warning', '请先选择美化');
     return;
   }
-  if (!window.confirm(`确定删除选中的 ${targets.length} 个美化？`)) {
+  if (
+    !(await openConfirmDialog(`确定删除选中的 ${targets.length} 个美化？`, {
+      title: '批量删除',
+      danger: true,
+      confirmText: '删除',
+    }))
+  ) {
     return;
   }
   isBatchBusy.value = true;
@@ -310,19 +265,6 @@ async function handleBatchDelete() {
   }
 }
 
-function handleClickRootTag(tagId: string) {
-  activeTagId.value = activeTagId.value === tagId ? '' : tagId;
-}
-
-function handleClickSubTag(tagId: string) {
-  if (activeTagId.value === tagId) {
-    const chain = activeAncestry.value;
-    activeTagId.value = chain.length > 1 ? chain[chain.length - 2].id : '';
-  } else {
-    activeTagId.value = tagId;
-  }
-}
-
 function handleBgLinkClick(themeName: string) {
   if (appStore.settings.backgroundBindings[themeName]) {
     setThemeBackgroundBinding(themeName, '');
@@ -332,15 +274,21 @@ function handleBgLinkClick(themeName: string) {
   }
 }
 
-function handleRename(themeName: string) {
-  const next = window.prompt('重命名', themeName);
+async function handleRename(themeName: string) {
+  const next = await openPromptDialog('重命名美化', themeName, '输入新名称');
   if (next && next.trim() && next.trim() !== themeName) {
     renameTheme(themeName, next.trim());
   }
 }
 
 async function handleDelete(themeName: string) {
-  if (!window.confirm(`确定删除「${themeName}」？`)) {
+  if (
+    !(await openConfirmDialog(`确定删除「${themeName}」？`, {
+      title: '删除美化',
+      danger: true,
+      confirmText: '删除',
+    }))
+  ) {
     return;
   }
   try {
@@ -646,87 +594,7 @@ async function handleFileImport(ev: Event) {
       </div>
 
       <!-- N 级层级标签栏（支持同级拖拽排序） -->
-      <div v-if="rootTags.length > 0" class="tc-tags-section">
-        <div class="tc-tags-row">
-          <button
-            type="button"
-            class="tc-tag-chip"
-            :class="{ active: activeTagId === '' }"
-            @click="activeTagId = ''"
-          >
-            全部
-          </button>
-          <button
-            v-for="tag in rootTags"
-            :key="tag.id"
-            type="button"
-            class="tc-tag-chip"
-            :class="{
-              active: activeRootId === tag.id,
-              'drag-over': dragOverTagId === tag.id,
-            }"
-            draggable="true"
-            @dragstart="onTagDragStart(tag.id, $event)"
-            @dragover.prevent="onTagDragOver(tag.id)"
-            @drop.prevent="onTagDrop(tag.id)"
-            @dragend="onTagDragEnd"
-            @click="handleClickRootTag(tag.id)"
-          >
-            <span>{{ tag.name }}</span>
-            <span class="tc-tag-num">{{ getTagThemeCount(tag.id) }}</span>
-          </button>
-          <button
-            type="button"
-            class="tc-tag-chip"
-            :class="{ active: activeTagId === '__untagged__' }"
-            @click="activeTagId = activeTagId === '__untagged__' ? '' : '__untagged__'"
-          >
-            未分类
-          </button>
-        </div>
-
-        <div
-          v-if="activeAncestry.length > 0 && (currentSubtags.length > 0 || activeAncestry.length > 1)"
-          class="tc-breadcrumb"
-        >
-          <button type="button" class="tc-crumb" @click="activeTagId = ''">
-            <i class="fa-solid fa-house"></i>
-          </button>
-          <template v-for="(node, idx) in activeAncestry" :key="node.id">
-            <i class="fa-solid fa-angle-right tc-crumb-sep"></i>
-            <button
-              type="button"
-              class="tc-crumb"
-              :class="{ active: idx === activeAncestry.length - 1 }"
-              @click="activeTagId = node.id"
-            >
-              {{ node.name }}
-            </button>
-          </template>
-        </div>
-
-        <div v-if="currentSubtags.length > 0" class="tc-tags-row tc-subtags-row">
-          <button
-            v-for="sub in currentSubtags"
-            :key="sub.id"
-            type="button"
-            class="tc-tag-chip sub"
-            :class="{
-              active: activeTagId === sub.id,
-              'drag-over': dragOverTagId === sub.id,
-            }"
-            draggable="true"
-            @dragstart="onTagDragStart(sub.id, $event)"
-            @dragover.prevent="onTagDragOver(sub.id)"
-            @drop.prevent="onTagDrop(sub.id)"
-            @dragend="onTagDragEnd"
-            @click="handleClickSubTag(sub.id)"
-          >
-            <span>{{ sub.name }}</span>
-            <span class="tc-tag-num">{{ getTagThemeCount(sub.id) }}</span>
-          </button>
-        </div>
-      </div>
+      <ThemeTagBar v-model="activeTagId" />
 
       <!-- 主题列表 -->
       <div class="tc-theme-list">

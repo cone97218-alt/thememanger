@@ -17,12 +17,13 @@ function isNativeContextThemeSyncListener(fn: unknown): boolean {
 }
 
 /**
- * 彻底屏蔽 TT 酒馆（TauriTavern）原生的角色/聊天主题自动同步监听器，防止与本拓展冲突
+ * 屏蔽 TT 酒馆（TauriTavern）原生的角色/聊天主题自动同步监听器，防止与本拓展冲突
+ * 返回还原函数，卸载时干净恢复宿主 eventSource 原方法
  */
-function neutralizeTTContextThemeSync(): void {
+function neutralizeTTContextThemeSync(): () => void {
   const ctx = getSTContext();
   const es = ctx?.eventSource;
-  if (!es) return;
+  if (!es) return () => {};
 
   const eventMaps = [es.events, es._events].filter(
     (m: unknown) => m && typeof m === 'object',
@@ -35,11 +36,13 @@ function neutralizeTTContextThemeSync(): void {
     }
   });
 
+  const savedOriginals: Array<{ method: 'on' | 'makeFirst' | 'makeLast'; fn: unknown }> = [];
   if (!es._tcSyncHooked) {
     es._tcSyncHooked = true;
     (['on', 'makeFirst', 'makeLast'] as const).forEach((method) => {
       if (typeof es[method] === 'function') {
         const orig = es[method];
+        savedOriginals.push({ method, fn: orig });
         es[method] = function (event: unknown, listener: unknown, ...rest: unknown[]) {
           if (isNativeContextThemeSyncListener(listener)) {
             return;
@@ -49,6 +52,15 @@ function neutralizeTTContextThemeSync(): void {
       }
     });
   }
+
+  return () => {
+    if (savedOriginals.length > 0) {
+      savedOriginals.forEach(({ method, fn }) => {
+        es[method] = fn;
+      });
+      delete es._tcSyncHooked;
+    }
+  };
 }
 
 /**
@@ -79,7 +91,7 @@ function injectHideTTBindingUIStyle(): void {
  * 基于 ST 官方 CHAT_CHANGED 事件监听角色切换并自动应用绑定美化
  */
 export function startCharacterBindingWatcher(): () => void {
-  neutralizeTTContextThemeSync();
+  const restoreEventSource = neutralizeTTContextThemeSync();
   injectHideTTBindingUIStyle();
 
   let lastAvatar = '';
@@ -106,6 +118,7 @@ export function startCharacterBindingWatcher(): () => void {
 
   return () => {
     unsub();
+    restoreEventSource();
     getMainDoc().getElementById(TT_HIDE_STYLE_ID)?.remove();
   };
 }

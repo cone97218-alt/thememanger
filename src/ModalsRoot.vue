@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import SettingsModal from './components/SettingsModal.vue';
 import AvatarManagerModal from './components/AvatarManagerModal.vue';
+import DialogModal from './components/DialogModal.vue';
 import { appStore } from './store/appStore';
 import { cancelBackgroundBinding } from './features/bgBinding';
 </script>
@@ -8,6 +9,7 @@ import { cancelBackgroundBinding } from './features/bgBinding';
 <template>
   <SettingsModal />
   <AvatarManagerModal />
+  <DialogModal />
 
   <div v-if="appStore.bgBindingTheme" id="tc-bg-binding-banner" class="tc-binding-banner">
     <i class="fa-solid fa-image"></i>
