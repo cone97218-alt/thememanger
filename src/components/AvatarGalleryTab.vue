@@ -6,6 +6,7 @@ import { getMainDoc, getMainWin, showToast } from '../bridge/host';
 import { triggerReplaceCharacterAvatar, triggerReplaceUserAvatar } from '../features/avatarStyle';
 import {
   deleteGalleryImageBlob,
+  preloadCharacterGallery,
   resolveGalleryItemUrl,
   saveGalleryImageBlob,
 } from '../features/avatarGallery';
@@ -75,6 +76,16 @@ watch([targetType, selectedCharAvatar], () => {
   selectedGalleryIds.value = [];
   refreshOriginalPreview();
 });
+
+watch(
+  () => [appStore.showAvatarModal, selectedCharAvatar.value] as const,
+  ([open, avatar]) => {
+    if (open && avatar) {
+      void preloadCharacterGallery(avatar);
+    }
+  },
+  { immediate: true },
+);
 
 const activeGalleryKey = computed(() => {
   if (!selectedCharAvatar.value) return '';

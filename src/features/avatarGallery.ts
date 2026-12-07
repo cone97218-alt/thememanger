@@ -7,6 +7,7 @@ const STORE_NAME = 'images';
 
 let dbInstance: IDBDatabase | null = null;
 const blobUrlCache = new Map<string, string>();
+const inFlightIds = new Set<string>();
 
 function openDB(): Promise<IDBDatabase> {
   if (dbInstance) return Promise.resolve(dbInstance);
@@ -28,31 +29,68 @@ function openDB(): Promise<IDBDatabase> {
 }
 
 /**
- * 启动时预加载所有本地图库图片为 Blob URL，保证图库与聊天头像零延迟渲染
+ * 按需从 IndexedDB 批量加载指定 ID 的本地图片为 ObjectURL（已缓存或加载中的自动跳过）
  */
-export async function initAvatarGalleryDB(): Promise<void> {
+export async function loadGalleryImageBlobs(ids: string[]): Promise<void> {
+  const missing = Array.from(new Set(ids)).filter(
+    (id) => id && !blobUrlCache.has(id) && !inFlightIds.has(id),
+  );
+  if (missing.length === 0) return;
+
+  missing.forEach((id) => inFlightIds.add(id));
   try {
     const db = await openDB();
-    await new Promise<void>((resolve, reject) => {
+    let loadedAny = false;
+    await new Promise<void>((resolve) => {
       const tx = db.transaction([STORE_NAME], 'readonly');
       const store = tx.objectStore(STORE_NAME);
-      const req = store.getAll();
-      req.onsuccess = () => {
-        const list = (req.result || []) as Array<{ id: string; blob?: Blob }>;
-        for (const item of list) {
-          if (item?.id && item.blob) {
-            const old = blobUrlCache.get(item.id);
-            if (old) URL.revokeObjectURL(old);
-            blobUrlCache.set(item.id, URL.createObjectURL(item.blob));
+      for (const id of missing) {
+        const req = store.get(id);
+        req.onsuccess = () => {
+          const rec = req.result as { id?: string; blob?: Blob } | undefined;
+          if (rec?.id && rec.blob && !blobUrlCache.has(rec.id)) {
+            blobUrlCache.set(rec.id, URL.createObjectURL(rec.blob));
+            loadedAny = true;
           }
-        }
-        appStore.galleryCacheVersion++;
-        resolve();
-      };
-      req.onerror = () => reject(req.error);
+        };
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
+    if (loadedAny) {
+      appStore.galleryCacheVersion++;
+    }
   } catch (err) {
-    console.warn('[ThemeCompanion] 图库数据库初始化失败:', err);
+    console.warn('[ThemeCompanion] 按需加载图库图片失败:', err);
+  } finally {
+    missing.forEach((id) => inFlightIds.delete(id));
+  }
+}
+
+/**
+ * 启动时仅预加载当前生效的头像覆盖项（避免将所有历史角色图库全量载入内存）
+ */
+export async function initAvatarGalleryDB(): Promise<void> {
+  const overrideIds = Object.values(appStore.settings.avatar.avatarOverrides || {}).filter(Boolean);
+  if (overrideIds.length > 0) {
+    await loadGalleryImageBlobs(overrideIds);
+  }
+}
+
+/**
+ * 打开图库或切换角色时，按需加载当前角色的角色图库与用户图库
+ */
+export async function preloadCharacterGallery(charAvatar: string): Promise<void> {
+  if (!charAvatar) return;
+  const cfg = appStore.settings.avatar;
+  const charItems = cfg.perCharacterGallery[charAvatar] || [];
+  const userItems = cfg.perCharUserGallery[charAvatar] || [];
+  const idbIds = [...charItems, ...userItems]
+    .filter((i) => i && i.source === 'idb' && i.id)
+    .map((i) => i.id);
+  if (idbIds.length > 0) {
+    await loadGalleryImageBlobs(idbIds);
   }
 }
 
@@ -96,7 +134,10 @@ export async function deleteGalleryImageBlob(id: string): Promise<void> {
 export function resolveGalleryItemUrl(item: AvatarGalleryItem | undefined | null): string {
   if (!item) return '';
   if (item.source === 'url') return item.url || '';
-  return blobUrlCache.get(item.id) || '';
+  const cached = blobUrlCache.get(item.id);
+  if (cached) return cached;
+  void loadGalleryImageBlobs([item.id]);
+  return '';
 }
 
 export function resolveOverrideUrl(targetKey: string): string {
@@ -123,6 +164,7 @@ export function disposeAvatarGalleryCache(): void {
     } catch (_) {}
   });
   blobUrlCache.clear();
+  inFlightIds.clear();
   if (dbInstance) {
     try {
       dbInstance.close();
