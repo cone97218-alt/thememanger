@@ -1,6 +1,6 @@
 import { watch } from 'vue';
 import { getMainWin, showToast } from '../bridge/host';
-import { addThemeScriptBinding, appStore } from '../store/appStore';
+import { addThemeScriptBinding, appStore, registerExclusiveScriptCleaner } from '../store/appStore';
 
 export interface HelperScriptInfo {
   id: string;
@@ -296,9 +296,144 @@ export function startCoPushScriptDetector(themeName: string): void {
 }
 
 /**
+ * 计算仅与指定美化（单个或多个）关联、不被任何其他剩余美化共用的脚本引用与名称
+ */
+export function getExclusiveBoundScripts(
+  themeNames: string | string[],
+): { refs: string[]; labels: string[] } {
+  const targetSet = new Set(
+    (Array.isArray(themeNames) ? themeNames : [themeNames]).map((n) => n.trim()).filter(Boolean),
+  );
+  if (targetSet.size === 0) return { refs: [], labels: [] };
+
+  const bindings = appStore.settings.scriptBindings || {};
+  const candidateRefs = new Set<string>();
+  const otherRefs = new Set<string>();
+
+  for (const [tName, refs] of Object.entries(bindings)) {
+    if (!Array.isArray(refs)) continue;
+    const bucket = targetSet.has(tName) ? candidateRefs : otherRefs;
+    refs.forEach((r) => {
+      if (r && r.trim()) bucket.add(r.trim());
+    });
+  }
+  if (candidateRefs.size === 0) return { refs: [], labels: [] };
+
+  const allScripts = listGlobalHelperScripts();
+  const otherNormKeys = new Set<string>();
+  otherRefs.forEach((ref) => {
+    otherNormKeys.add(ref);
+    otherNormKeys.add(normalizeScriptKey(ref));
+    const matched = allScripts.find((s) => matchesScriptRef(s, ref));
+    if (matched) {
+      otherNormKeys.add(matched.id);
+      otherNormKeys.add(normalizeScriptKey(matched.name));
+    }
+  });
+
+  const exclusiveRefs: string[] = [];
+  const exclusiveLabels: string[] = [];
+  const seenScriptIds = new Set<string>();
+
+  for (const ref of candidateRefs) {
+    const matched = allScripts.find((s) => matchesScriptRef(s, ref));
+    const sharedByOther =
+      otherNormKeys.has(ref) ||
+      otherNormKeys.has(normalizeScriptKey(ref)) ||
+      (matched && (otherNormKeys.has(matched.id) || otherNormKeys.has(normalizeScriptKey(matched.name))));
+    if (sharedByOther) continue;
+
+    if (matched) {
+      if (seenScriptIds.has(matched.id)) continue;
+      seenScriptIds.add(matched.id);
+      exclusiveRefs.push(matched.id);
+      exclusiveLabels.push(matched.name);
+    } else {
+      exclusiveRefs.push(ref);
+      exclusiveLabels.push(ref);
+    }
+  }
+
+  return { refs: exclusiveRefs, labels: exclusiveLabels };
+}
+
+/**
+ * 从酒馆助手全局脚本树中删除指定引用对应的脚本（自动排除美化管理自身，不误删非空文件夹）
+ */
+export function removeHelperScriptsByRefs(refs: string[]): string[] {
+  const cleanRefs = refs.map((r) => r.trim()).filter(Boolean);
+  if (cleanRefs.length === 0) return [];
+
+  const api = getTavernHelperApi();
+  if (!api?.getScriptTrees || !api.updateScriptTreesWith) return [];
+
+  const shouldRemove = (node: RawScriptNode): boolean => {
+    if (!node.id || isSelfCompanionScript(node)) return false;
+    return cleanRefs.some((ref) => matchesScriptRef(node, ref));
+  };
+
+  let currentTrees: RawScriptNode[] = [];
+  try {
+    currentTrees = api.getScriptTrees({ type: 'global' }) || [];
+  } catch {
+    return [];
+  }
+
+  let hasMatch = false;
+  const check = (nodes: RawScriptNode[]) => {
+    for (const node of nodes) {
+      if (!node || typeof node !== 'object') continue;
+      if (node.type === 'folder' && Array.isArray(node.scripts)) {
+        check(node.scripts);
+      } else if (shouldRemove(node)) {
+        hasMatch = true;
+        return;
+      }
+    }
+  };
+  check(currentTrees);
+  if (!hasMatch) return [];
+
+  const removedNames: string[] = [];
+  try {
+    api.updateScriptTreesWith(
+      (trees) => {
+        const filterNodes = (nodes: RawScriptNode[]): RawScriptNode[] => {
+          const out: RawScriptNode[] = [];
+          for (const node of nodes) {
+            if (!node || typeof node !== 'object') continue;
+            if (node.type === 'folder' && Array.isArray(node.scripts)) {
+              node.scripts = filterNodes(node.scripts);
+              out.push(node);
+            } else if (shouldRemove(node)) {
+              removedNames.push(String(node.name || node.id || ''));
+            } else {
+              out.push(node);
+            }
+          }
+          return out;
+        };
+        return filterNodes(trees);
+      },
+      { type: 'global' },
+    );
+  } catch (err) {
+    console.warn('[ThemeCompanion] 删除关联酒馆助手脚本失败:', err);
+  }
+
+  return removedNames;
+}
+
+/**
  * 启动美化 ↔ 酒馆助手脚本联动监听
  */
 export function startScriptBindingWatcher(): () => void {
+  registerExclusiveScriptCleaner((themeName) => {
+    const { refs } = getExclusiveBoundScripts(themeName);
+    if (refs.length === 0) return [];
+    return removeHelperScriptsByRefs(refs);
+  });
+
   const stopThemeWatch = watch(
     () => appStore.activeTheme,
     (next) => {
@@ -326,6 +461,7 @@ export function startScriptBindingWatcher(): () => void {
   }, 800);
 
   return () => {
+    registerExclusiveScriptCleaner(null);
     clearTimeout(initTimer);
     if (_coPushTimer) {
       clearInterval(_coPushTimer);

@@ -531,8 +531,17 @@ export async function renameTheme(oldName: string, newName: string): Promise<boo
   return true;
 }
 
+let _exclusiveScriptCleaner: ((themeName: string) => string[]) | null = null;
+
+export function registerExclusiveScriptCleaner(
+  fn: ((themeName: string) => string[]) | null,
+): void {
+  _exclusiveScriptCleaner = fn;
+}
+
 export async function deleteTheme(themeName: string): Promise<boolean> {
   await deleteThemeFromDisk(themeName);
+  const removedScripts = _exclusiveScriptCleaner ? _exclusiveScriptCleaner(themeName) : [];
   appStore.themes = appStore.themes.filter((t) => t.name !== themeName);
   appStore.settings.favorites = appStore.settings.favorites.filter((f) => f !== themeName);
   appStore.settings.tags.forEach((tag) => {
@@ -541,7 +550,9 @@ export async function deleteTheme(themeName: string): Promise<boolean> {
   delete appStore.settings.backgroundBindings[themeName];
   delete appStore.settings.scriptBindings[themeName];
   appStore.activeTheme = getActiveThemeName();
-  showToast('success', `已删除「${themeName}」`);
+  const extra =
+    removedScripts.length > 0 ? `（已同步删除脚本：${removedScripts.join('、')}）` : '';
+  showToast('success', `已删除「${themeName}」${extra}`);
   return true;
 }
 

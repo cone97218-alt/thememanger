@@ -311,6 +311,7 @@
   line-height: 1.5;
   color: var(--tc-text);
   word-break: break-word;
+  white-space: pre-line;
 }
 
 .tc-dialog-actions {

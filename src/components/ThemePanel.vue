@@ -21,6 +21,7 @@ import { showToast } from '../bridge/host';
 import { openConfirmDialog, openPromptDialog } from '../store/dialogStore';
 import { quickToggleDayNight } from '../features/autoTheme';
 import { startBackgroundBinding } from '../features/bgBinding';
+import { getExclusiveBoundScripts } from '../features/scriptBinding';
 import ThemeTagBar from './ThemeTagBar.vue';
 import type { ThemeObject } from '../types';
 
@@ -240,8 +241,13 @@ async function handleBatchDelete() {
     showToast('warning', '请先选择美化');
     return;
   }
+  const { labels: exclusiveScripts } = getExclusiveBoundScripts(targets);
+  const scriptHint =
+    exclusiveScripts.length > 0
+      ? `\n将一并删除仅与其关联的脚本：${exclusiveScripts.join('、')}`
+      : '';
   if (
-    !(await openConfirmDialog(`确定删除选中的 ${targets.length} 个美化？`, {
+    !(await openConfirmDialog(`确定删除选中的 ${targets.length} 个美化？${scriptHint}`, {
       title: '批量删除',
       danger: true,
       confirmText: '删除',
@@ -282,8 +288,13 @@ async function handleRename(themeName: string) {
 }
 
 async function handleDelete(themeName: string) {
+  const { labels: exclusiveScripts } = getExclusiveBoundScripts(themeName);
+  const scriptHint =
+    exclusiveScripts.length > 0
+      ? `\n将一并删除仅与其关联的脚本：${exclusiveScripts.join('、')}`
+      : '';
   if (
-    !(await openConfirmDialog(`确定删除「${themeName}」？`, {
+    !(await openConfirmDialog(`确定删除「${themeName}」？${scriptHint}`, {
       title: '删除美化',
       danger: true,
       confirmText: '删除',
