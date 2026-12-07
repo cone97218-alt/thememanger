@@ -42,6 +42,9 @@ export interface PublicApiDeps {
   getFavorites: () => string[];
   getUsageCounts: () => Record<string, number>;
   getBackgroundBindings: () => Record<string, string>;
+  getScriptBindings: () => Record<string, string[]>;
+  bindThemeScript: (themeName: string, scriptRef: string) => void;
+  unbindThemeScript: (themeName: string, scriptRef?: string) => void;
   getTagThemeSet: (tagId: string) => Set<string>;
   selectTheme: (themeName: string) => boolean;
   toggleFavorite: (themeName: string) => void;
@@ -272,6 +275,22 @@ export function installPublicApi(deps: PublicApiDeps): void {
     },
 
     getThemesByTag,
+
+    // ==========================================================
+    // 酒馆助手脚本联动
+    // ==========================================================
+    getScriptBindings(): Record<string, string[]> {
+      const raw = deps.getScriptBindings();
+      return Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, [...v]]));
+    },
+
+    bindThemeScript(themeName: string, scriptRef: string): void {
+      deps.bindThemeScript(themeName, scriptRef);
+    },
+
+    unbindThemeScript(themeName: string, scriptRef?: string): void {
+      deps.unbindThemeScript(themeName, scriptRef);
+    },
 
     // ==========================================================
     // 事件订阅

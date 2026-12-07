@@ -20,6 +20,7 @@ export interface ThemeObject {
     tags?: string[];
     category?: string;
     bg?: string;
+    scripts?: string[];
   };
   [key: string]: unknown;
 }
@@ -98,6 +99,8 @@ export interface CompanionSettings {
   tags: TagItem[];
   /** themeName -> backgroundFileName */
   backgroundBindings: Record<string, string>;
+  /** themeName -> 关联的酒馆助手脚本标识列表（脚本 ID 或名称） */
+  scriptBindings: Record<string, string[]>;
   /** characterAvatarFileName -> themeName | '[Tag] tagId' */
   characterBindings: Record<string, string>;
   dayNightPairs: DayNightPair[];
@@ -123,4 +126,15 @@ export interface StVaultThemePushedDetail {
   category?: string;
   autoApply?: boolean;
   bg?: string;
+  scripts?: string[];
+  linkedScripts?: string[];
+  helperScripts?: string[];
+}
+
+export interface StVaultScriptPushedDetail {
+  id?: string;
+  name: string;
+  theme?: string;
+  hostTheme?: string;
+  linkedThemes?: string[];
 }

@@ -183,6 +183,14 @@ const prev = tm.switchPrevTheme();
 | `getThemeTags(themeName)` | `string` | `string[]` | 获取指定美化所属的标签 ID 列表 |
 | `getThemesByTag(tagIdOrName, options?)` | `string, { includeSubTags?: boolean }` | `string[]` | 按标签 ID、标签名或 `父级/子级` 路径获取美化名称列表 |
 
+### 酒馆助手脚本联动
+
+| 方法 | 参数 | 返回值 | 说明 |
+| --- | --- | --- | --- |
+| `getScriptBindings()` | — | `Record<string, string[]>` | 获取所有美化的脚本联动映射（`themeName -> scriptIdOrName[]`） |
+| `bindThemeScript(themeName, scriptRef)` | `string, string` | `void` | 为指定美化绑定一个酒馆助手全局脚本（支持传脚本 ID 或脚本名） |
+| `unbindThemeScript(themeName, scriptRef?)` | `string, string?` | `void` | 解除绑定（省略 `scriptRef` 时清空该美化的全部脚本联动） |
+
 ```ts
 interface TagItem {
   id: string;

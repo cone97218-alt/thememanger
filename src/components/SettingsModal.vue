@@ -2,12 +2,14 @@
 import { computed, ref, watch } from 'vue';
 import {
   addDayNightPair,
+  addThemeScriptBinding,
   appStore,
   createTag,
   deleteTag,
   getFlattenedTagTree,
   getTagThemeCount,
   removeDayNightPair,
+  removeThemeScriptBinding,
   setCharacterThemeBinding,
   setThemeBackgroundBinding,
   syncThemesWithDisk,
@@ -17,6 +19,11 @@ import { showToast } from '../bridge/host';
 import { evaluateAutoTheme } from '../features/autoTheme';
 import { hasLegacyData, migrateLegacyDataInto } from '../bridge/legacy-migration';
 import { startBackgroundBinding } from '../features/bgBinding';
+import {
+  listGlobalHelperScripts,
+  resolveScriptDisplayName,
+  type HelperScriptInfo,
+} from '../features/scriptBinding';
 
 const activeTab = ref<'auto' | 'bindings' | 'tags' | 'sync'>('auto');
 
@@ -24,9 +31,12 @@ const activeTab = ref<'auto' | 'bindings' | 'tags' | 'sync'>('auto');
 const newDayTheme = ref('');
 const newNightTheme = ref('');
 
-// 背景与角色绑定
+// 背景、脚本与角色绑定
 const characters = ref<CharacterBrief[]>([]);
+const helperScripts = ref<HelperScriptInfo[]>([]);
 const bindThemeName = ref('');
+const bindScriptTheme = ref('');
+const bindScriptRef = ref('');
 const bindCharAvatar = ref('');
 const bindCharTarget = ref('');
 
@@ -45,8 +55,12 @@ watch(
     if (open) {
       legacyAvailable.value = hasLegacyData();
       characters.value = getCharacters();
+      helperScripts.value = listGlobalHelperScripts();
       if (!bindThemeName.value && appStore.activeTheme) {
         bindThemeName.value = appStore.activeTheme;
+      }
+      if (!bindScriptTheme.value && appStore.activeTheme) {
+        bindScriptTheme.value = appStore.activeTheme;
       }
     }
   },
@@ -75,6 +89,35 @@ function handlePickBackgroundFromDrawer() {
   }
   startBackgroundBinding(bindThemeName.value);
 }
+
+function refreshHelperScripts() {
+  helperScripts.value = listGlobalHelperScripts();
+}
+
+function handleAddScriptBinding() {
+  if (!bindScriptTheme.value || !bindScriptRef.value) {
+    showToast('warning', '请选择美化与脚本');
+    return;
+  }
+  addThemeScriptBinding(bindScriptTheme.value, bindScriptRef.value);
+  bindScriptRef.value = '';
+  showToast('success', '已添加脚本联动');
+}
+
+function getScriptLabel(scriptRef: string): string {
+  return resolveScriptDisplayName(scriptRef, helperScripts.value);
+}
+
+const scriptBindingPairs = computed(() => {
+  const rows: Array<{ themeName: string; scriptRef: string; scriptLabel: string }> = [];
+  for (const [themeName, refs] of Object.entries(appStore.settings.scriptBindings || {})) {
+    if (!Array.isArray(refs)) continue;
+    for (const ref of refs) {
+      rows.push({ themeName, scriptRef: ref, scriptLabel: getScriptLabel(ref) });
+    }
+  }
+  return rows;
+});
 
 function handleSaveCharBinding() {
   if (!bindCharAvatar.value || !bindCharTarget.value) {
@@ -322,6 +365,58 @@ function handleLegacyMigration() {
                   class="tc-row-btn tc-danger"
                   title="解绑"
                   @click="setThemeBackgroundBinding(String(themeName), '')"
+                >
+                  <i class="fa-solid fa-trash"></i>
+                </button>
+              </div>
+            </div>
+
+            <div class="tc-divider"></div>
+            <div class="tc-row-between">
+              <div class="tc-subtitle">脚本联动</div>
+              <button
+                type="button"
+                class="tc-row-btn"
+                title="刷新酒馆助手脚本列表"
+                @click="refreshHelperScripts"
+              >
+                <i class="fa-solid fa-arrows-rotate"></i>
+              </button>
+            </div>
+            <div class="tc-form-row">
+              <select v-model="bindScriptTheme" class="tc-select tc-flex-1">
+                <option value="">选择美化</option>
+                <option v-for="t in appStore.themes" :key="t.name" :value="t.name">{{ t.name }}</option>
+              </select>
+              <select v-model="bindScriptRef" class="tc-select tc-flex-1">
+                <option value="">选择酒馆助手脚本</option>
+                <option v-for="s in helperScripts" :key="s.id" :value="s.id">
+                  {{ s.folderName ? `${s.folderName} / ${s.name}` : s.name }}
+                </option>
+              </select>
+              <button type="button" class="tc-btn primary" title="绑定" @click="handleAddScriptBinding">
+                <i class="fa-solid fa-plus"></i>
+              </button>
+            </div>
+            <div class="tc-list-box">
+              <div v-if="scriptBindingPairs.length === 0" class="tc-muted">暂无联动</div>
+              <div
+                v-for="row in scriptBindingPairs"
+                :key="`${row.themeName}::${row.scriptRef}`"
+                class="tc-kv-row"
+              >
+                <span class="tc-kv-label">
+                  <i class="fa-solid fa-palette tc-kv-icon"></i>
+                  <span class="tc-truncate">{{ row.themeName }}</span>
+                  <i class="fa-solid fa-arrow-right tc-kv-sep"></i>
+                  <i class="fa-solid fa-code tc-kv-icon"></i>
+                  <span class="tc-truncate">{{ row.scriptLabel }}</span>
+                </span>
+                <button
+                  type="button"
+                  class="tc-row-btn tc-danger"
+                  title="解绑"
+                  @click="removeThemeScriptBinding(row.themeName, row.scriptRef)"
                 >
                   <i class="fa-solid fa-trash"></i>
                 </button>

@@ -23,6 +23,7 @@ export function createDefaultSettings(): CompanionSettings {
     favorites: [],
     tags: [],
     backgroundBindings: {},
+    scriptBindings: {},
     characterBindings: {},
     dayNightPairs: [],
     autoTheme: {
@@ -72,6 +73,13 @@ function mergeSettings(saved: Partial<CompanionSettings> | null): CompanionSetti
         }))
       : def.tags,
     backgroundBindings: saved.backgroundBindings ? { ...saved.backgroundBindings } : {},
+    scriptBindings: saved.scriptBindings
+      ? Object.fromEntries(
+          Object.entries(saved.scriptBindings)
+            .filter(([, v]) => Array.isArray(v) && v.length > 0)
+            .map(([k, v]) => [k, [...v]]),
+        )
+      : {},
     characterBindings: saved.characterBindings ? { ...saved.characterBindings } : {},
     dayNightPairs: Array.isArray(saved.dayNightPairs) ? saved.dayNightPairs : [],
     autoTheme: { ...def.autoTheme, ...(saved.autoTheme || {}) },
@@ -181,7 +189,7 @@ export function clearRecentlyAdded(themeName?: string): void {
  */
 export function ingestTheme(
   theme: ThemeObject,
-  meta?: { tags?: string[]; category?: string; bg?: string; autoApply?: boolean },
+  meta?: { tags?: string[]; category?: string; bg?: string; scripts?: string[]; autoApply?: boolean },
 ): void {
   const name = theme?.name?.trim();
   if (!name) return;
@@ -212,6 +220,16 @@ export function ingestTheme(
   if (incomingBg && !appStore.settings.backgroundBindings[name]) {
     appStore.settings.backgroundBindings[name] = incomingBg;
   }
+
+  // 自动承接关联酒馆助手脚本绑定
+  const incomingScripts = new Set<string>();
+  if (Array.isArray(meta?.scripts)) meta.scripts.forEach((s) => s && incomingScripts.add(String(s).trim()));
+  if (Array.isArray(theme._xia?.scripts)) {
+    theme._xia.scripts.forEach((s) => s && incomingScripts.add(String(s).trim()));
+  }
+  incomingScripts.forEach((scriptRef) => {
+    addThemeScriptBinding(name, scriptRef);
+  });
 
   if (meta?.autoApply) {
     selectTheme(name);
@@ -248,6 +266,9 @@ export async function syncThemesWithDisk(options: { silent?: boolean } = {}): Pr
           if (t._xia.category) assignThemeToTagByName(t.name, t._xia.category);
           if (t._xia.bg && !appStore.settings.backgroundBindings[t.name]) {
             appStore.settings.backgroundBindings[t.name] = t._xia.bg;
+          }
+          if (Array.isArray(t._xia.scripts)) {
+            t._xia.scripts.forEach((s) => s && addThemeScriptBinding(t.name, s));
           }
         }
       }
@@ -516,6 +537,31 @@ export function setThemeBackgroundBinding(themeName: string, bgFile: string): vo
   }
 }
 
+export function addThemeScriptBinding(themeName: string, scriptRef: string): void {
+  const cleanTheme = themeName?.trim();
+  const cleanScript = scriptRef?.trim();
+  if (!cleanTheme || !cleanScript) return;
+  const list = appStore.settings.scriptBindings[cleanTheme] || [];
+  if (!list.includes(cleanScript)) {
+    appStore.settings.scriptBindings[cleanTheme] = [...list, cleanScript];
+  }
+}
+
+export function removeThemeScriptBinding(themeName: string, scriptRef?: string): void {
+  const cleanTheme = themeName?.trim();
+  if (!cleanTheme || !appStore.settings.scriptBindings[cleanTheme]) return;
+  if (!scriptRef) {
+    delete appStore.settings.scriptBindings[cleanTheme];
+    return;
+  }
+  const next = appStore.settings.scriptBindings[cleanTheme].filter((s) => s !== scriptRef);
+  if (next.length === 0) {
+    delete appStore.settings.scriptBindings[cleanTheme];
+  } else {
+    appStore.settings.scriptBindings[cleanTheme] = next;
+  }
+}
+
 export function setCharacterThemeBinding(avatarFile: string, target: string): void {
   if (!target) {
     delete appStore.settings.characterBindings[avatarFile];
@@ -561,6 +607,10 @@ export async function renameTheme(oldName: string, newName: string): Promise<boo
     appStore.settings.backgroundBindings[cleanNew] = appStore.settings.backgroundBindings[oldName];
     delete appStore.settings.backgroundBindings[oldName];
   }
+  if (appStore.settings.scriptBindings[oldName]) {
+    appStore.settings.scriptBindings[cleanNew] = [...appStore.settings.scriptBindings[oldName]];
+    delete appStore.settings.scriptBindings[oldName];
+  }
   Object.keys(appStore.settings.characterBindings).forEach((k) => {
     if (appStore.settings.characterBindings[k] === oldName) {
       appStore.settings.characterBindings[k] = cleanNew;
@@ -587,6 +637,7 @@ export async function deleteTheme(themeName: string): Promise<boolean> {
     tag.themes = tag.themes.filter((n) => n !== themeName);
   });
   delete appStore.settings.backgroundBindings[themeName];
+  delete appStore.settings.scriptBindings[themeName];
   appStore.activeTheme = getActiveThemeName();
   showToast('success', `已删除「${themeName}」`);
   return true;

@@ -4,9 +4,11 @@ import ModalsRoot from './ModalsRoot.vue';
 import './styles/main.css';
 import { getMainDoc, getMainWin, getSTContext } from './bridge/host';
 import {
+  addThemeScriptBinding,
   appStore,
   getTagThemeSet,
   initStore,
+  removeThemeScriptBinding,
   selectTheme,
   syncThemesWithDisk,
   toggleFavorite,
@@ -17,6 +19,7 @@ import { startAutoThemeWatcher } from './features/autoTheme';
 import { startCharacterBindingWatcher } from './features/charBinding';
 import { startAvatarFeature } from './features/avatarStyle';
 import { startBgBindingFeature } from './features/bgBinding';
+import { startScriptBindingWatcher } from './features/scriptBinding';
 import { initAvatarGalleryDB } from './features/avatarGallery';
 
 const PANEL_CONTAINER_ID = 'st-theme-companion-root';
@@ -71,6 +74,9 @@ async function bootstrap() {
     getFavorites: () => appStore.settings.favorites,
     getUsageCounts: () => appStore.settings.usageCounts,
     getBackgroundBindings: () => appStore.settings.backgroundBindings,
+    getScriptBindings: () => appStore.settings.scriptBindings,
+    bindThemeScript: addThemeScriptBinding,
+    unbindThemeScript: removeThemeScriptBinding,
     getTagThemeSet,
     selectTheme,
     toggleFavorite,
@@ -136,6 +142,7 @@ async function bootstrap() {
     startAutoThemeWatcher(),
     startCharacterBindingWatcher(),
     startBgBindingFeature(),
+    startScriptBindingWatcher(),
     startAvatarFeature(),
   ];
 

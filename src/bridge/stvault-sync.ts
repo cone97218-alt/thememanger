@@ -1,7 +1,20 @@
-import type { StVaultThemePushedDetail } from '../types';
+import type { StVaultScriptPushedDetail, StVaultThemePushedDetail } from '../types';
 import { getMainDoc, getMainWin, showToast } from './host';
 import { markThemeSavedByNative } from './st-api';
-import { appStore, assignThemeToTagByName, createTag, ingestTheme, setThemeBackgroundBinding, syncThemesWithDisk } from '../store/appStore';
+import {
+  addThemeScriptBinding,
+  appStore,
+  assignThemeToTagByName,
+  createTag,
+  ingestTheme,
+  setThemeBackgroundBinding,
+  syncThemesWithDisk,
+} from '../store/appStore';
+import {
+  getRecentlyPushedThemeName,
+  startCoPushScriptDetector,
+  syncHelperScriptsForTheme,
+} from '../features/scriptBinding';
 
 const FOCUS_SYNC_COOLDOWN_MS = 300_000; // 5 分钟冷却，避免频繁拉取全量 settings 拖慢切窗体验
 
@@ -9,6 +22,7 @@ interface StVaultTagsSyncedDetail {
   tagPaths?: string[];
   themeTags?: Record<string, string[]>;
   backgroundBindings?: Record<string, string>;
+  scriptBindings?: Record<string, string[]>;
 }
 
 /**
@@ -25,25 +39,64 @@ export function startSyncEngine(): () => void {
     const detail = customEv?.detail;
     if (!detail || !detail.theme || !detail.theme.name) return;
 
+    const mergedScripts = [
+      ...(Array.isArray(detail.scripts) ? detail.scripts : []),
+      ...(Array.isArray(detail.linkedScripts) ? detail.linkedScripts : []),
+      ...(Array.isArray(detail.helperScripts) ? detail.helperScripts : []),
+    ];
+
     ingestTheme(detail.theme, {
       tags: detail.tags,
       category: detail.category,
       bg: detail.bg,
+      scripts: mergedScripts,
       autoApply: detail.autoApply,
     });
 
-    const tagInfo = detail.tags?.length
-      ? `（已自动归类：${detail.tags.join('、')}）`
-      : detail.category
-        ? `（已自动归类：${detail.category}）`
-        : '';
+    // 启动同批次推送检测窗口：若酒馆匣紧接着一并推送了关联的酒馆助手脚本，自动建立联动
+    startCoPushScriptDetector(detail.theme.name);
 
-    showToast('success', `收到酒馆匣推送的美化「${detail.theme.name}」${tagInfo}`);
+    const extraParts: string[] = [];
+    if (detail.tags?.length) extraParts.push(`归类：${detail.tags.join('、')}`);
+    else if (detail.category) extraParts.push(`归类：${detail.category}`);
+    if (mergedScripts.length > 0) extraParts.push(`联动脚本 ${mergedScripts.length} 个`);
+    const extraInfo = extraParts.length > 0 ? `（${extraParts.join('，')}）` : '';
+
+    showToast('success', `收到酒馆匣推送的美化「${detail.theme.name}」${extraInfo}`);
   };
 
   doc.addEventListener('stvault:themePushed', onStVaultPushed);
 
-  // 1.5 监听「酒馆匣互联」派发的全量双向标签同步事件
+  // 1.2 监听酒馆匣推送脚本事件（显式关联或同批次时间窗口自动关联）
+  const onStVaultScriptPushed = (ev: Event) => {
+    const detail = (ev as CustomEvent<StVaultScriptPushedDetail>)?.detail;
+    const scriptRef = (detail?.id || detail?.name || '').trim();
+    if (!scriptRef) return;
+
+    const explicitThemes = new Set<string>();
+    if (detail?.theme) explicitThemes.add(detail.theme.trim());
+    if (detail?.hostTheme) explicitThemes.add(detail.hostTheme.trim());
+    if (Array.isArray(detail?.linkedThemes)) {
+      detail.linkedThemes.forEach((t) => t && explicitThemes.add(String(t).trim()));
+    }
+
+    if (explicitThemes.size === 0) {
+      const recent = getRecentlyPushedThemeName();
+      if (recent) explicitThemes.add(recent);
+    }
+
+    if (explicitThemes.size > 0) {
+      const list = Array.from(explicitThemes);
+      list.forEach((tName) => addThemeScriptBinding(tName, scriptRef));
+      syncHelperScriptsForTheme(appStore.activeTheme);
+      showToast('info', `已自动关联「${list.join('、')}」与脚本「${detail?.name || scriptRef}」`);
+    }
+  };
+
+  doc.addEventListener('stvault:scriptPushed', onStVaultScriptPushed);
+  doc.addEventListener('stvault:helperPushed', onStVaultScriptPushed);
+
+  // 1.5 监听「酒馆匣互联」派发的全量双向标签/关联同步事件
   const onStVaultTagsSynced = (ev: Event) => {
     const customEv = ev as CustomEvent<StVaultTagsSyncedDetail>;
     const detail = customEv?.detail;
@@ -68,6 +121,16 @@ export function startSyncEngine(): () => void {
           setThemeBackgroundBinding(tName, bgFile);
         }
       });
+    }
+    if (detail.scriptBindings && typeof detail.scriptBindings === 'object') {
+      Object.entries(detail.scriptBindings).forEach(([tName, scripts]) => {
+        if (tName && Array.isArray(scripts)) {
+          scripts.forEach((s) => {
+            if (s && typeof s === 'string') addThemeScriptBinding(tName, s);
+          });
+        }
+      });
+      syncHelperScriptsForTheme(appStore.activeTheme);
     }
   };
 
@@ -139,6 +202,8 @@ export function startSyncEngine(): () => void {
     if (idleTimer) clearTimeout(idleTimer);
     selectObserver?.disconnect();
     doc.removeEventListener('stvault:themePushed', onStVaultPushed);
+    doc.removeEventListener('stvault:scriptPushed', onStVaultScriptPushed);
+    doc.removeEventListener('stvault:helperPushed', onStVaultScriptPushed);
     doc.removeEventListener('stvault:tagsSynced', onStVaultTagsSynced);
     doc.removeEventListener('visibilitychange', onVisibilityChange);
     win.removeEventListener('focus', maybeSilentSync);
