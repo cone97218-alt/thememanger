@@ -35,6 +35,12 @@ export function showToast(
   title = '美化管理',
 ) {
   const win = getMainWin();
+  // 本插件的弹窗遮罩 z-index 为 2147483000，会把原生 toastr（999999）整个盖住，
+  // 这里把 toast 容器提到遮罩之上，保证弹窗打开时提示依然可见。
+  const container = win.document?.getElementById('toast-container') as HTMLElement | null;
+  if (container && container.style) {
+    container.style.zIndex = '2147483600';
+  }
   if (win.toastr && typeof win.toastr[type] === 'function') {
     win.toastr[type](message, title, { timeOut: 2600 });
   } else {

@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { appStore } from '../store/appStore';
-import { getPowerUser, onSTEvent, type CharacterBrief } from '../bridge/st-api';
-import { getMainDoc, getMainWin, showToast } from '../bridge/host';
-import { triggerReplaceCharacterAvatar, triggerReplaceUserAvatar } from '../features/avatarStyle';
+import { onSTEvent, type CharacterBrief } from '../bridge/st-api';
+import { showToast } from '../bridge/host';
+import {
+  resolveCurrentUserAvatarId,
+  uploadCharacterAvatar,
+  uploadUserAvatar,
+} from '../features/avatarReplace';
 import {
   deleteGalleryImageBlob,
   preloadCharacterGallery,
@@ -24,6 +28,8 @@ const brokenItemIds = ref<Set<string>>(new Set());
 const origImgBroken = ref(false);
 const avatarBustVersion = ref(Date.now());
 const galleryFileInput = ref<HTMLInputElement | null>(null);
+const replaceFileInput = ref<HTMLInputElement | null>(null);
+const isReplacingAvatar = ref(false);
 
 const isGalleryBatch = ref(false);
 const selectedGalleryIds = ref<string[]>([]);
@@ -36,16 +42,6 @@ function refreshOriginalPreview() {
 }
 
 let unsubPersonaChanged: (() => void) | null = null;
-const replaceTimers: Array<ReturnType<typeof setTimeout>> = [];
-
-function scheduleOriginalRefresh() {
-  replaceTimers.forEach((t) => clearTimeout(t));
-  replaceTimers.length = 0;
-  replaceTimers.push(
-    setTimeout(refreshOriginalPreview, 600),
-    setTimeout(refreshOriginalPreview, 1800),
-  );
-}
 
 onMounted(() => {
   unsubPersonaChanged = onSTEvent('PERSONA_CHANGED', () => {
@@ -55,7 +51,6 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   unsubPersonaChanged?.();
-  replaceTimers.forEach((t) => clearTimeout(t));
 });
 
 watch(
@@ -116,27 +111,8 @@ function appendCacheBust(url: string, bust: number): string {
 }
 
 function resolveNativeUserAvatarBaseUrl(): string {
-  const doc = getMainDoc();
-
-  const selectedPersona = doc.querySelector<HTMLElement>('#user_avatar_block .avatar-container.selected');
-  const personaId = selectedPersona?.getAttribute('data-avatar-id');
-  if (personaId) {
-    return `/User Avatars/${encodeURIComponent(personaId)}`;
-  }
-
-  const chatUserImg = doc.querySelector<HTMLImageElement>('#chat .mes[is_user="true"] .avatar img');
-  const chatSrc = chatUserImg?.getAttribute('src') || '';
-  if (chatSrc && !chatSrc.startsWith('data:')) {
-    return chatSrc;
-  }
-
-  const pu = getPowerUser();
-  const defPersona = typeof pu?.default_persona === 'string' ? pu.default_persona : '';
-  if (defPersona) {
-    return `/User Avatars/${encodeURIComponent(defPersona)}`;
-  }
-
-  return '';
+  const personaId = resolveCurrentUserAvatarId();
+  return personaId ? `/User Avatars/${encodeURIComponent(personaId)}` : '';
 }
 
 const nativeOriginalSrc = computed(() => {
@@ -331,20 +307,42 @@ async function handleRemoveGalleryItem(item: AvatarGalleryItem) {
   }
 }
 
-function handleReplaceNative() {
-  const doc = getMainDoc();
-  const win = getMainWin();
-  const inputId = targetType.value === 'user' ? 'avatar_upload_file' : 'add_avatar_button';
-  const inputEl = doc.getElementById(inputId);
-  if (inputEl) {
-    inputEl.addEventListener('change', scheduleOriginalRefresh, { once: true });
-  }
-  win.addEventListener('focus', scheduleOriginalRefresh, { once: true });
+function handleReplaceOriginal() {
+  if (isReplacingAvatar.value) return;
+  replaceFileInput.value?.click();
+}
 
-  if (targetType.value === 'user') {
-    triggerReplaceUserAvatar();
-  } else {
-    triggerReplaceCharacterAvatar();
+async function handleReplaceFile(ev: Event) {
+  const input = ev.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (!file.type || !file.type.startsWith('image/')) {
+    showToast('error', '请选择图片文件');
+    return;
+  }
+
+  isReplacingAvatar.value = true;
+  try {
+    if (targetType.value === 'user') {
+      await uploadUserAvatar(file);
+    } else {
+      if (!selectedCharAvatar.value) {
+        showToast('warning', '请先进入角色聊天');
+        return;
+      }
+      await uploadCharacterAvatar(file);
+    }
+    refreshOriginalPreview();
+    appStore.galleryCacheVersion++;
+    showToast('success', '已替换原图');
+    if (activeOverrideId.value) {
+      showToast('info', '当前仍有图库覆盖，点「还原原图」可查看新原图');
+    }
+  } catch (err: any) {
+    showToast('error', `替换原图失败：${err?.message || err}`);
+  } finally {
+    isReplacingAvatar.value = false;
   }
 }
 </script>
@@ -405,7 +403,7 @@ function handleReplaceNative() {
         >
           <i class="fa-solid fa-rotate-left"></i>
         </button>
-        <button type="button" class="tc-tool-btn" title="替换原图" @click="handleReplaceNative">
+        <button type="button" class="tc-tool-btn" title="替换原图" @click="handleReplaceOriginal">
           <i class="fa-solid fa-file-image"></i>
         </button>
         <input
@@ -415,6 +413,13 @@ function handleReplaceNative() {
           multiple
           style="display: none"
           @change="handleGalleryUpload"
+        />
+        <input
+          ref="replaceFileInput"
+          type="file"
+          accept="image/*"
+          style="display: none"
+          @change="handleReplaceFile"
         />
       </div>
     </div>
